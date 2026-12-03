@@ -1,0 +1,152 @@
+name: Deploy
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - requirements.txt
+      - app.yaml
+      - main.py
+      - .github/workflows/deploy.yml
+  workflow_dispatch:
+
+# A deploy that is running finishes; the next one waits.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  APP_NAME: mcp-dotdata-docs
+  DATABRICKS_AUTH_TYPE: github-oidc
+  DATABRICKS_HOST: ${{ vars.DATABRICKS_HOST }}
+  DATABRICKS_CLIENT_ID: ${{ vars.DATABRICKS_CLIENT_ID }}
+  # The service principal's own folder: it can write there without a grant.
+  SOURCE_ROOT: /Workspace/Users/${{ vars.DATABRICKS_CLIENT_ID }}/apps/mcp-dotdata-docs
+
+jobs:
+  deploy:
+    name: Deploy the Databricks app
+    runs-on: ubuntu-latest
+    environment: databricks-deploy
+    timeout-minutes: 45
+    steps:
+      - name: Check out the app
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Databricks CLI
+        uses: databricks/setup-cli@v1.26.0
+
+      - name: Resolve the source path
+        id: plan
+        run: |
+          set -euo pipefail
+          : "${DATABRICKS_HOST:?Set the DATABRICKS_HOST variable}"
+          : "${DATABRICKS_CLIENT_ID:?Set the DATABRICKS_CLIENT_ID variable}"
+          VERSION=$(sed -nE 's/^dotdata-docs-mcp==([^[:space:];#]+).*/\1/p' requirements.txt)
+          if [[ -z "$VERSION" ]]; then
+            echo "::error file=requirements.txt::No dotdata-docs-mcp==<version> pin found"
+            exit 1
+          fi
+          # The hash makes a change to app.yaml or main.py at the same version a new path.
+          CONTENT_HASH=$(cat requirements.txt app.yaml main.py | sha256sum | cut -c1-8)
+          {
+            echo "version=$VERSION"
+            echo "path=$SOURCE_ROOT/dotdata-docs-mcp-$VERSION-$CONTENT_HASH"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Read the active deployment
+        id: current
+        env:
+          TARGET_PATH: ${{ steps.plan.outputs.path }}
+        run: |
+          set -euo pipefail
+          APP=$(databricks apps get "$APP_NAME" --output json)
+          jq -r '"app-state=\(.app_status.state // "")",
+                 "compute-state=\(.compute_status.state // "")",
+                 "active-path=\(.active_deployment.source_code_path // "")",
+                 "active-state=\(.active_deployment.status.state // "")"' <<< "$APP" >> "$GITHUB_OUTPUT"
+          if jq -e --arg path "$TARGET_PATH" '
+              .active_deployment.source_code_path == $path
+              and .active_deployment.status.state == "SUCCEEDED"
+              and .app_status.state == "RUNNING"' <<< "$APP" > /dev/null; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Require a started app
+        if: ${{ steps.current.outputs.skip != 'true' && steps.current.outputs.compute-state == 'STOPPED' }}
+        run: |
+          echo "::error::The app compute is STOPPED. Start $APP_NAME in the workspace and rerun the workflow."
+          exit 1
+
+      - name: Upload the app
+        if: ${{ steps.current.outputs.skip != 'true' }}
+        env:
+          TARGET_PATH: ${{ steps.plan.outputs.path }}
+        run: |
+          set -euo pipefail
+          STAGE=$(mktemp -d)
+          cp app.yaml main.py requirements.txt "$STAGE"/
+          databricks workspace mkdirs "$TARGET_PATH"
+          databricks sync --full "$STAGE" "$TARGET_PATH"
+
+      # Waits for the deployment to reach SUCCEEDED (default timeout 20 minutes).
+      - name: Deploy the app
+        if: ${{ steps.current.outputs.skip != 'true' }}
+        env:
+          TARGET_PATH: ${{ steps.plan.outputs.path }}
+        run: databricks apps deploy "$APP_NAME" --source-code-path "$TARGET_PATH" --mode SNAPSHOT --timeout 20m
+
+      - name: Verify the active deployment
+        env:
+          TARGET_PATH: ${{ steps.plan.outputs.path }}
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 20); do
+            APP=$(databricks apps get "$APP_NAME" --output json)
+            ACTIVE_PATH=$(jq -r '.active_deployment.source_code_path // ""' <<< "$APP")
+            DEPLOYMENT_STATE=$(jq -r '.active_deployment.status.state // ""' <<< "$APP")
+            APP_STATE=$(jq -r '.app_status.state // ""' <<< "$APP")
+            echo "Attempt $attempt/20: path=$ACTIVE_PATH deployment=$DEPLOYMENT_STATE app=$APP_STATE"
+            if [[ "$ACTIVE_PATH" == "$TARGET_PATH" && "$DEPLOYMENT_STATE" == SUCCEEDED && "$APP_STATE" == RUNNING ]]; then
+              exit 0
+            fi
+            if [[ "$APP_STATE" == CRASHED ]]; then
+              break
+            fi
+            sleep 15
+          done
+          echo "::error::$APP_NAME does not run $TARGET_PATH (active path '$ACTIVE_PATH', deployment '$DEPLOYMENT_STATE', app '$APP_STATE')"
+          exit 1
+
+      - name: Write the summary
+        if: ${{ always() }}
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          TARGET_PATH: ${{ steps.plan.outputs.path }}
+          SKIPPED: ${{ steps.current.outputs.skip }}
+          OUTCOME: ${{ job.status }}
+        run: |
+          RESULT=failed
+          if [[ "$OUTCOME" == success ]]; then
+            RESULT=deployed
+            [[ "$SKIPPED" == true ]] && RESULT=skipped
+          fi
+          {
+            echo "### Databricks app deploy"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| App | \`$APP_NAME\` |"
+            echo "| dotdata-docs-mcp | \`${VERSION:-unknown}\` |"
+            echo "| Source path | \`${TARGET_PATH:-unknown}\` |"
+            echo "| Result | $RESULT |"
+          } >> "$GITHUB_STEP_SUMMARY"

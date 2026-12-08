@@ -1,0 +1,66 @@
+name: CI
+
+# The index credentials live in the `dotdata-index` environment, which admits
+# only `main`, `bot/**` and `ramencloud/**`; rulesets limit who can create and
+# push the prefixed branches (see DEVELOPMENT.md). A `pull_request` job is
+# checked against the environment with `refs/pull/<n>/merge`, so the smoke runs
+# on push: a required check matches the commit SHA, so the push run of a pull
+# request's head satisfies it.
+on:
+  push:
+    branches:
+      - main
+      - "bot/**"
+      - "ramencloud/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  # The `main` ruleset requires this job by name: rename it there too.
+  smoke:
+    name: smoke
+    runs-on: ubuntu-latest
+    environment: dotdata-index
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      # Databricks Apps run Python 3.11 and install requirements.txt with pip.
+      - name: Setup Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      # Same index as the app's PIP_EXTRA_INDEX_URL. Credentials go to ~/.netrc,
+      # so they never appear in a URL that pip may print.
+      - name: Configure the dotdata package index
+        env:
+          DOTDATA_DOWNLOADS_USERNAME: ${{ secrets.DOTDATA_DOWNLOADS_USERNAME }}
+          DOTDATA_DOWNLOADS_PASSWORD: ${{ secrets.DOTDATA_DOWNLOADS_PASSWORD }}
+        run: |
+          if [ -z "$DOTDATA_DOWNLOADS_USERNAME" ] || [ -z "$DOTDATA_DOWNLOADS_PASSWORD" ]; then
+            echo "::error::The dotdata-index environment has no DOTDATA_DOWNLOADS_USERNAME or DOTDATA_DOWNLOADS_PASSWORD."
+            exit 1
+          fi
+          umask 077
+          printf 'machine download.dotdata.com\nlogin %s\npassword %s\n' \
+            "$DOTDATA_DOWNLOADS_USERNAME" "$DOTDATA_DOWNLOADS_PASSWORD" > ~/.netrc
+
+      - name: Install requirements
+        env:
+          PIP_EXTRA_INDEX_URL: https://download.dotdata.com/feature-factory/whl/simple/
+        run: python -m pip install -r requirements.txt
+
+      - name: Import the app
+        run: python -c "import main; print(type(main.app).__name__)"

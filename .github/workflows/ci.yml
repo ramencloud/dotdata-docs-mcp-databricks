@@ -1,15 +1,17 @@
 name: CI
 
 # The index credentials live in the `dotdata-index` environment, which admits
-# only `main` and `bot/**`, and a ruleset limits who can create `bot/**`
-# branches. A `pull_request` job is checked against the environment with
-# `refs/pull/<n>/merge`, so the smoke runs on push: a required check matches
-# the commit SHA, so the push run of a pull request's head satisfies it.
+# only `main`, `bot/**` and `ramencloud/**`; rulesets limit who can create and
+# push the prefixed branches (see DEVELOPMENT.md). A `pull_request` job is
+# checked against the environment with `refs/pull/<n>/merge`, so the smoke runs
+# on push: a required check matches the commit SHA, so the push run of a pull
+# request's head satisfies it.
 on:
   push:
     branches:
       - main
       - "bot/**"
+      - "ramencloud/**"
   workflow_dispatch:
 
 permissions:

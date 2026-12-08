@@ -25,12 +25,12 @@ The workflow runs on `push`, not on `pull_request`. GitHub checks a `pull_reques
 
 ## Rulesets
 
-The JSON files in `.github/rulesets/` hold the rulesets of this repository. GitHub does not read them from the repository: a repository admin imports each file under **Settings → Rules → Rulesets → New ruleset → Import a ruleset**. Change a file in the same pull request as the ruleset it describes.
+Three repository rulesets (**Settings → Rules → Rulesets**) protect the branches:
 
-| File | Branches | Rules | Bypass |
+| Ruleset | Branches | Rules | Bypass |
 |---|---|---|---|
-| `main.json` | default branch | pull request with squash merge only, linear history, required check `smoke`, no deletion or force push | repository admins |
-| `bot-branches.json` | `bot/**/*` | restrict creations and updates | pull request bot App (ID 5326761) |
-| `ramencloud-branches.json` | `ramencloud/**/*` | restrict creations and updates | `dd-eng-core` team |
+| `main` | default branch | pull request with squash merge only, linear history, required check `smoke`, no deletion or force push | repository admins |
+| `bot branches` | `bot/**/*` | restrict creations and updates | pull request bot App (ID 5326761) |
+| `ramencloud branches` | `ramencloud/**/*` | restrict creations and updates | `dd-eng-core` team |
 
 `main` requires no approving review. Bumps from the pull request bot merge automatically: the approver bot approves the pull request and turns on auto-merge with a squash merge.
